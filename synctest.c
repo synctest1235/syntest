@@ -2,7 +2,28 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdarg.h>
+#include <unistd.h>
 #include <dlfcn.h>
+
+typedef struct { char unused[45]; char message[3075]; } notify_t;
+int sceKernelSendNotificationRequest(int, notify_t *, size_t, int);
+
+/* show each message on the TV, in the sender window and in /data/synctest.log */
+static void say(const char *fmt, ...) {
+  notify_t req;
+  memset(&req, 0, sizeof(req));
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(req.message, sizeof(req.message), fmt, ap);
+  va_end(ap);
+  sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+  printf("%s\n", req.message);
+  fflush(stdout);
+  FILE *f = fopen("/data/synctest.log", "a");
+  if(f) { fprintf(f, "%s\n", req.message); fclose(f); }
+  sleep(1);
+}
 
 /* EDIT to match your strip: LEDs on each side */
 #define RIGHT 15
@@ -21,7 +42,7 @@ static int (*usb_control)(handle_t *, uint8_t, uint8_t, uint16_t, uint16_t,
                           unsigned char *, uint16_t, unsigned int);
 
 #define LOAD(var, name) \
-  if(!(*(void **)&var = dlsym(lib, name))) { printf("missing %s\n", name); return 1; }
+  if(!(*(void **)&var = dlsym(lib, name))) { say("missing %s", name); return 1; }
 
 static int seg(uint8_t *p, int first, int count, int r, int g, int b) {
   p[0] = first; p[1] = r; p[2] = g; p[3] = b; p[4] = first + count - 1;
@@ -29,8 +50,9 @@ static int seg(uint8_t *p, int first, int count, int r, int g, int b) {
 }
 
 int main(void) {
+  say("synctest v2 started");
   void *lib = dlopen("libSceUsbd.sprx", RTLD_NOW);
-  if(!lib) { printf("cannot load libSceUsbd\n"); return 1; }
+  if(!lib) { say("cannot load libSceUsbd: %s", dlerror()); return 1; }
   LOAD(usb_init, "sceUsbdInit");
   LOAD(usb_exit, "sceUsbdExit");
   LOAD(usb_open, "sceUsbdOpenDeviceWithVidPid");
@@ -40,15 +62,17 @@ int main(void) {
   LOAD(usb_release, "sceUsbdReleaseInterface");
   LOAD(usb_control, "sceUsbdControlTransfer");
 
+  say("USB library loaded");
   int rc = usb_init();
-  if(rc < 0) { printf("init failed 0x%x\n", rc); return 1; }
+  if(rc < 0) { say("init failed 0x%x", rc); return 1; }
 
   handle_t *h = usb_open(0x1a86, 0xfe07);
-  if(!h) { printf("strip not found\n"); usb_exit(); return 1; }
+  if(!h) { say("strip not found"); usb_exit(); return 1; }
 
-  printf("detach: 0x%x\n", usb_detach(h, 0));
+  say("strip found");
+  say("detach: 0x%x", usb_detach(h, 0));
   rc = usb_claim(h, 0);
-  printf("claim: 0x%x\n", rc);
+  say("claim: 0x%x", rc);
 
   /* SC frame: 'S' 'C' len_hi len_lo seq 0x80 segments checksum */
   uint8_t rep[64];
@@ -66,10 +90,11 @@ int main(void) {
 
   /* HID SET_REPORT, output report, ID 0, interface 0 */
   rc = usb_control(h, 0x21, 0x09, 0x0200, 0, rep, sizeof(rep), 1000);
-  printf("send: %d (64 means OK)\n", rc);
+  say("send: %d (64 means OK)", rc);
 
   usb_release(h, 0);
   usb_close(h);
   usb_exit();
+  say("synctest finished");
   return 0;
 }
